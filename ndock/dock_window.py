@@ -86,8 +86,9 @@ class DockWindow(Gtk.ApplicationWindow):
         visual = screen.get_rgba_visual()
         if visual is not None and screen.is_composited():
             self.set_visual(visual)
-        screen.connect("size-changed", lambda *_: self._reposition())
-        screen.connect("monitors-changed", lambda *_: self._reposition())
+        screen.connect("size-changed", lambda *_: self._schedule_resize_reposition())
+        screen.connect("monitors-changed", lambda *_: self._schedule_resize_reposition())
+        self._resize_timer_id: int = 0
 
         self._area = Gtk.DrawingArea()
         self._area.add_events(
@@ -215,14 +216,44 @@ class DockWindow(Gtk.ApplicationWindow):
         pill_h = self._icon_size + self._pad_y * 2 + 8
         return pill_w + 16, pill_h + self._zoom_headroom + 8
 
+    def _schedule_resize_reposition(self) -> None:
+        if self._resize_timer_id:
+            GLib.source_remove(self._resize_timer_id)
+
+        def _after_resize() -> bool:
+            self._resize_timer_id = 0
+            self._hide_target = 0.0
+            self._hide_progress = 0.0
+            self._reposition()
+            self.show_all()
+            self._evaluate_visibility()
+            self._area.queue_draw()
+            return False
+
+        self._resize_timer_id = GLib.timeout_add(120, _after_resize)
+
+    def _screen_bounds(self) -> Tuple[int, int, int, int]:
+        display = self.get_display()
+        if display is not None:
+            try:
+                mon = display.get_primary_monitor() or display.get_monitor(0)
+                if mon is not None:
+                    geo = mon.get_geometry()
+                    if geo.width > 0 and geo.height > 0:
+                        return geo.x, geo.y, geo.width, geo.height
+            except Exception:
+                pass
+        screen = self.get_screen()
+        return 0, 0, screen.get_width(), screen.get_height()
+
     def _reposition(self) -> None:
         win_w, win_h = self._dock_dimensions()
         self._area.set_size_request(win_w, win_h)
         self.resize(win_w, win_h)
-        screen = self.get_screen()
-        x = (screen.get_width() - win_w) // 2
-        y = screen.get_height() - win_h - 2
-        self._win_pos = (max(0, x), max(0, y))
+        sx, sy, sw, sh = self._screen_bounds()
+        x = sx + (sw - win_w) // 2
+        y = sy + sh - win_h - 2
+        self._win_pos = (max(sx, x), max(sy, y))
         self.move(self._win_pos[0], self._win_pos[1])
         self._update_input_shape()
         self._area.queue_draw()
