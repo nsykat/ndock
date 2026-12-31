@@ -74,10 +74,12 @@ class FolderStackPopup(Gtk.Window):
         if visual is not None and screen.is_composited():
             self.set_visual(visual)
 
+        self.get_style_context().add_class("ndock-stack-win")
+
         css = Gtk.CssProvider()
         css.load_from_data(
             b"""
-            window {
+            window.ndock-stack-win {
                 background-color: rgba(13, 19, 36, 0.92);
                 border: 1px solid rgba(186, 230, 253, 0.22);
                 border-radius: 16px;

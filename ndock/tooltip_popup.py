@@ -22,15 +22,17 @@ class DockTooltipPopup(Gtk.Window):
         if visual is not None and screen.is_composited():
             self.set_visual(visual)
 
+        self.get_style_context().add_class("ndock-tooltip-win")
+
         css = Gtk.CssProvider()
         css.load_from_data(
             b"""
-            window {
+            window.ndock-tooltip-win {
                 background-color: rgba(15, 23, 42, 0.90);
                 border: 1px solid rgba(186, 230, 253, 0.24);
                 border-radius: 9px;
             }
-            label {
+            window.ndock-tooltip-win label {
                 color: #f8fafc;
                 font-size: 9.5pt;
                 font-weight: 600;

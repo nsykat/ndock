@@ -218,8 +218,10 @@ class WindowPreviewPopup(Gtk.Window):
             card.pack_start(thumb_btn, True, True, 0)
             self._outer.pack_start(card, False, False, 0)
 
+        self.resize(1, 1)
         self.show_all()
         pw, ph = self.get_preferred_size()[1].width, self.get_preferred_size()[1].height
+        self.resize(pw, ph)
         screen = self.get_screen()
         sw = screen.get_width()
         px = max(8, min(sw - pw - 8, anchor_x - pw // 2))
