@@ -319,7 +319,7 @@ class DockWindow(Gtk.ApplicationWindow):
         except Exception:
             pass
 
-    def _evaluate_visibility(self) -> None:
+    def _should_hide_now(self) -> bool:
         mode = str(self.settings.get("visibility", "smart"))
         px, py, pw, ph = self._pill_rect()
         dock_rect = (self._win_pos[0] + px, self._win_pos[1] + py, pw, ph)
@@ -335,8 +335,10 @@ class DockWindow(Gtk.ApplicationWindow):
                 act_min = active.is_minimized()
             except Exception:
                 act_rect = None
+        return compute_should_hide(mode, self._hovered, dock_rect, act_rect, act_max, act_min)
 
-        should_hide = compute_should_hide(mode, self._hovered, dock_rect, act_rect, act_max, act_min)
+    def _evaluate_visibility(self) -> None:
+        should_hide = self._should_hide_now()
         target = 1.0 if should_hide else 0.0
         if target != self._hide_target:
             if should_hide and not self._hovered:
@@ -353,8 +355,11 @@ class DockWindow(Gtk.ApplicationWindow):
 
     def _commit_hide(self) -> bool:
         self._hide_timer_id = 0
-        if not self._hovered:
+        if not self._hovered and self._should_hide_now():
             self._hide_target = 1.0
+            self._start_anim()
+        else:
+            self._hide_target = 0.0
             self._start_anim()
         return False
 

@@ -33,7 +33,7 @@ class WindowTracker:
                 self._watch_window(win)
 
     def _watch_window(self, win: Wnck.Window) -> None:
-        for sig in ("state-changed", "name-changed", "icon-changed", "class-changed"):
+        for sig in ("state-changed", "name-changed", "icon-changed", "class-changed", "geometry-changed"):
             try:
                 win.connect(sig, lambda *_: self._on_change())
             except Exception:
@@ -59,7 +59,18 @@ class WindowTracker:
     def get_active_window(self) -> Optional[Wnck.Window]:
         if self._screen is None:
             return None
-        return self._screen.get_active_window()
+        win = self._screen.get_active_window()
+        if win is None:
+            return None
+        try:
+            if win.get_window_type() in _IGNORED_TYPES or win.is_skip_tasklist():
+                return None
+            rn = (win.get_class_instance_name() or "").lower()
+            if rn == "nfile-desktop":
+                return None
+        except Exception:
+            return None
+        return win
 
     @staticmethod
     def window_info(win: Wnck.Window) -> tuple[str, str, str]:
