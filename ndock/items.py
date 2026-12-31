@@ -22,6 +22,7 @@ class DockItem:
     pinned: bool = True
     folder_path: Optional[str] = None
     terminal: bool = False
+    actions: List[tuple[str, str]] = field(default_factory=list)
     windows: List[Any] = field(default_factory=list)
     active: bool = False
 
@@ -36,11 +37,16 @@ class DockItem:
         if self.kind == "folder" and self.folder_path:
             self._open_uri(self.folder_path)
             return
-        if not self.exec_cmd:
+        self.launch_action(self.exec_cmd)
+
+    def launch_action(self, exec_cmd: str, files: Optional[List[str]] = None) -> None:
+        if not exec_cmd:
             return
-        parts = _clean_exec(self.exec_cmd)
+        parts = _clean_exec(exec_cmd)
         if not parts:
             return
+        if files:
+            parts.extend(files)
         if self.terminal:
             parts = ["x-terminal-emulator", "-e", *parts]
         try:
@@ -52,6 +58,17 @@ class DockItem:
             )
         except Exception:
             pass
+
+    def launch_with_files(self, paths: List[str]) -> None:
+        if self.kind == "trash":
+            for p in paths:
+                try:
+                    subprocess.Popen(["gio", "trash", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
+            return
+        if self.kind == "app" and self.exec_cmd:
+            self.launch_action(self.exec_cmd, files=paths)
 
     @staticmethod
     def _open_uri(target: str) -> None:
@@ -100,6 +117,15 @@ def parse_desktop_file(path: str, pinned: bool = True) -> Optional[DockItem]:
     exec_cmd = sec.get("Exec", "").strip()
     wm_class = sec.get("StartupWMClass", "").strip()
     terminal = sec.get("Terminal", "").lower() == "true"
+    actions: List[tuple[str, str]] = []
+    act_ids = [a.strip() for a in sec.get("Actions", "").split(";") if a.strip()]
+    for aid in act_ids:
+        sect_name = f"Desktop Action {aid}"
+        if cp.has_section(sect_name):
+            aname = cp[sect_name].get("Name", "").strip()
+            aexec = cp[sect_name].get("Exec", "").strip()
+            if aname and aexec:
+                actions.append((aname, aexec))
     return DockItem(
         item_id=base,
         kind="app",
@@ -110,6 +136,7 @@ def parse_desktop_file(path: str, pinned: bool = True) -> Optional[DockItem]:
         startup_wm_class=wm_class,
         pinned=pinned,
         terminal=terminal,
+        actions=actions,
     )
 
 

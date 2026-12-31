@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 import cairo
 import gi
@@ -15,11 +17,14 @@ from gi.repository import Gdk, GLib, Gtk
 from ndock import __app_name__
 from ndock.geometry import sync_icon_geometries
 from ndock.icon_cache import IconCache
-from ndock.items import DockItem, load_default_items
+from ndock.items import DockItem, load_default_items, parse_desktop_file
 from ndock.matcher import match_window_to_item
+from ndock.menus import build_dock_menu, popup_menu_at
 from ndock.settings import Settings
 from ndock.tracker import WindowTracker
 from ndock.visibility import compute_should_hide, parabolic_scale
+
+_URI_TARGETS = [Gtk.TargetEntry.new("text/uri-list", 0, 1)]
 
 
 def _rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
@@ -54,6 +59,10 @@ class DockWindow(Gtk.ApplicationWindow):
         self._anim_id: int = 0
         self._hide_timer_id: int = 0
         self._win_pos: Tuple[int, int] = (0, 0)
+        # Drag-to-reorder state
+        self._drag_item: Optional[DockItem] = None
+        self._drag_start_x: float = 0.0
+        self._drag_moved: bool = False
 
         self.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.set_decorated(False)
@@ -73,15 +82,21 @@ class DockWindow(Gtk.ApplicationWindow):
         self._area = Gtk.DrawingArea()
         self._area.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.SCROLL_MASK
         )
         self._area.connect("draw", self._on_draw)
         self._area.connect("motion-notify-event", self._on_motion)
         self._area.connect("enter-notify-event", self._on_enter)
         self._area.connect("leave-notify-event", self._on_leave)
         self._area.connect("button-press-event", self._on_press)
+        self._area.connect("button-release-event", self._on_release)
+        self._area.connect("scroll-event", self._on_scroll)
+        self._area.drag_dest_set(Gtk.DestDefaults.ALL, _URI_TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self._area.connect("drag-data-received", self._on_drag_data_received)
         self._area.set_has_tooltip(True)
         self._area.connect("query-tooltip", self._on_query_tooltip)
         self.add(self._area)
@@ -434,8 +449,22 @@ class DockWindow(Gtk.ApplicationWindow):
         self._hovered = True
         self._pointer_x = ev.x
         self._zoom_target = 1.0
-        idx, _ = self._hit_test(ev.x, ev.y)
+        idx, target_it = self._hit_test(ev.x, ev.y)
         self._hovered_idx = idx
+
+        # Internal drag-to-reorder pinned icons (respects lock_items)
+        if self._drag_item is not None and not bool(self.settings.get("lock_items", False)):
+            if abs(ev.x - self._drag_start_x) > 8:
+                self._drag_moved = True
+            if self._drag_moved and target_it is not None and target_it is not self._drag_item and target_it in self.pinned:
+                try:
+                    a = self.pinned.index(self._drag_item)
+                    b = self.pinned.index(target_it)
+                    self.pinned[a], self.pinned[b] = self.pinned[b], self.pinned[a]
+                    self._save_pinned()
+                except ValueError:
+                    pass
+
         self._start_anim()
         self._area.queue_draw()
         return False
@@ -459,6 +488,11 @@ class DockWindow(Gtk.ApplicationWindow):
     def _on_press(self, _w: Gtk.Widget, ev: Gdk.EventButton) -> bool:
         _, it = self._hit_test(ev.x, ev.y)
         if ev.button == 1 and it is not None:
+            if it.pinned:
+                self._drag_item = it
+                self._drag_start_x = ev.x
+                self._drag_moved = False
+                return True
             if it.is_running:
                 self.tracker.toggle_windows(it.windows)
             else:
@@ -471,6 +505,67 @@ class DockWindow(Gtk.ApplicationWindow):
             self._show_menu(it, ev)
             return True
         return False
+
+    def _on_release(self, _w: Gtk.Widget, ev: Gdk.EventButton) -> bool:
+        if ev.button == 1 and self._drag_item is not None:
+            it = self._drag_item
+            moved = self._drag_moved
+            self._drag_item = None
+            self._drag_moved = False
+            if not moved:
+                if it.is_running:
+                    self.tracker.toggle_windows(it.windows)
+                else:
+                    if bool(self.settings.get("bounce_on_launch", True)):
+                        self._bounce_until[it.item_id] = time.monotonic() + 2.4
+                        self._start_anim()
+                    it.launch()
+            return True
+        return False
+
+    def _on_scroll(self, _w: Gtk.Widget, ev: Gdk.EventScroll) -> bool:
+        _, it = self._hit_test(ev.x, ev.y)
+        if it is not None and len(it.windows) > 1:
+            self.tracker.toggle_windows(it.windows)
+            return True
+        return False
+
+    def _on_drag_data_received(self, _w, ctx, x: int, y: int, sel, _info, etime: int) -> None:
+        uris = sel.get_uris() or []
+        paths = [unquote(urlparse(u).path) for u in uris if u.startswith("file://")]
+        if not paths:
+            Gtk.drag_finish(ctx, False, False, etime)
+            return
+        _, target = self._hit_test(x, y)
+        if target is not None and (target.kind == "trash" or target.kind == "app"):
+            # Drop files onto Trash or an app icon
+            target.launch_with_files(paths)
+            Gtk.drag_finish(ctx, True, False, etime)
+            return
+        # Drop .desktop files or folders onto empty dock space to pin them
+        changed = False
+        for p in paths:
+            if p.endswith(".desktop") and os.path.isfile(p):
+                it = parse_desktop_file(p, pinned=True)
+                if it is not None and all(x.item_id != it.item_id for x in self.pinned):
+                    self.pinned.append(it)
+                    changed = True
+            elif os.path.isdir(p):
+                item_id = f"folder:{p}"
+                if all(x.item_id != item_id for x in self.pinned):
+                    self.pinned.append(DockItem(
+                        item_id=item_id,
+                        kind="folder",
+                        name=os.path.basename(p.rstrip("/")) or p,
+                        icon="folder",
+                        folder_path=p,
+                        pinned=True,
+                    ))
+                    changed = True
+        if changed:
+            self._save_pinned()
+            self._sync_windows()
+        Gtk.drag_finish(ctx, changed, False, etime)
 
     def _save_pinned(self) -> None:
         specs: List[dict] = []
@@ -489,48 +584,16 @@ class DockWindow(Gtk.ApplicationWindow):
         self._start_anim()
 
     def _show_menu(self, it: Optional[DockItem], ev: Gdk.EventButton) -> None:
-        menu = Gtk.Menu()
-
-        def _add(label: str, cb) -> None:
-            mi = Gtk.MenuItem(label=label)
-            mi.connect("activate", lambda *_: cb())
-            menu.append(mi)
-
-        if it is not None:
-            _add("Open New Window" if it.is_running else "Open", it.launch)
-            if it.kind == "app" and not it.pinned and it.desktop_path:
-                _add("Keep in Dock", lambda: (setattr(it, "pinned", True), self.pinned.append(it), self._save_pinned(), self._sync_windows()))
-            elif it.pinned:
-                _add("Remove from Dock", lambda: (self.pinned.remove(it), self._save_pinned(), self._sync_windows()))
-            if it.is_running:
-                menu.append(Gtk.SeparatorMenuItem())
-                _add("Close All" if len(it.windows) > 1 else "Close", lambda: self.tracker.close_windows(list(it.windows)))
-            menu.append(Gtk.SeparatorMenuItem())
-
-        # Quick visibility mode submenu
-        vis_sub = Gtk.Menu()
-        cur_vis = str(self.settings.get("visibility", "smart"))
-        for vkey, vlabel in (
-            ("smart", "Smart Auto-Hide (Default)"),
-            ("always", "Always Show"),
-            ("autohide", "Always Hide"),
-        ):
-            cmi = Gtk.CheckMenuItem(label=vlabel)
-            cmi.set_active(cur_vis == vkey)
-            cmi.connect("activate", lambda _w, k=vkey: self._set_visibility(k))
-            vis_sub.append(cmi)
-        vis_root = Gtk.MenuItem(label="Visibility")
-        vis_root.set_submenu(vis_sub)
-        menu.append(vis_root)
-
-        mag_mi = Gtk.CheckMenuItem(label="Hover Magnification")
-        mag_mi.set_active(bool(self.settings.get("magnification", True)))
-        mag_mi.connect("toggled", lambda w: (self.settings.set("magnification", w.get_active()), self._area.queue_draw()))
-        menu.append(mag_mi)
-
-        menu.append(Gtk.SeparatorMenuItem())
-        _add("Refresh Dock", self._sync_windows)
-        _add("Quit NDock", lambda: self.get_application().quit())
-        menu.attach_to_widget(self, None)
-        menu.show_all()
-        menu.popup_at_pointer(ev)
+        menu = build_dock_menu(
+            item=it,
+            settings=self.settings,
+            on_toggle_window=lambda w: self.tracker.toggle_windows([w]),
+            on_close_windows=lambda ws: self.tracker.close_windows(ws),
+            on_pin_item=lambda x: (setattr(x, "pinned", True), self.pinned.append(x), self._save_pinned(), self._sync_windows()),
+            on_unpin_item=lambda x: (self.pinned.remove(x), self._save_pinned(), self._sync_windows()),
+            on_set_visibility=self._set_visibility,
+            on_toggle_mag=lambda val: (self.settings.set("magnification", val), self._area.queue_draw()),
+            on_refresh=self._sync_windows,
+            on_quit=lambda: self.get_application().quit(),
+        )
+        popup_menu_at(self, menu, ev)
