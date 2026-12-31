@@ -39,11 +39,10 @@ class NDockApplication(Gtk.Application):
     def __init__(self) -> None:
         super().__init__(
             application_id=__app_id__,
-            flags=Gio.ApplicationFlags.FLAGS_NONE,
+            flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
         )
         self.settings = Settings()
         self._win: DockWindow | None = None
-        self._open_prefs_on_start = False
 
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
@@ -55,9 +54,19 @@ class NDockApplication(Gtk.Application):
             self._win.show_all()
         else:
             self._win.present()
-        if self._open_prefs_on_start:
-            self._open_prefs_on_start = False
+
+    def do_command_line(self, cmdline: Gio.ApplicationCommandLine) -> int:
+        args = cmdline.get_arguments()
+        self.do_activate()
+        if "--prefs" in args and self._win is not None:
             self._win.open_prefs()
+        if "--pin" in args and self._win is not None:
+            idx = args.index("--pin")
+            for p in args[idx + 1 :]:
+                if p.startswith("--"):
+                    break
+                self._win.pin_path(os.path.abspath(p))
+        return 0
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -70,5 +79,4 @@ def main(argv: List[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = NDockApplication()
-    app._open_prefs_on_start = "--prefs" in args
-    return int(app.run([a for a in args if a not in ("--replace", "--prefs")]))
+    return int(app.run([a for a in args if a != "--replace"]))

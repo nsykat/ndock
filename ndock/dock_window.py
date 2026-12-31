@@ -788,6 +788,32 @@ class DockWindow(Gtk.ApplicationWindow):
             return True
         return False
 
+    def pin_path(self, path: str) -> bool:
+        """Pin a folder or .desktop file live (used by `ndock --pin <path>`)."""
+        changed = False
+        insert_pos = max(0, len(self.pinned) - 1) if self.pinned and self.pinned[-1].kind == "trash" else len(self.pinned)
+        if path.endswith(".desktop") and os.path.isfile(path):
+            it = parse_desktop_file(path, pinned=True)
+            if it is not None and all(x.item_id != it.item_id for x in self.pinned):
+                self.pinned.insert(insert_pos, it)
+                changed = True
+        elif os.path.isdir(path):
+            item_id = f"folder:{path}"
+            if all(x.item_id != item_id for x in self.pinned):
+                self.pinned.insert(insert_pos, DockItem(
+                    item_id=item_id,
+                    kind="folder",
+                    name=os.path.basename(path.rstrip("/")) or path,
+                    icon="folder",
+                    folder_path=path,
+                    pinned=True,
+                ))
+                changed = True
+        if changed:
+            self._save_pinned()
+            self._sync_windows()
+        return changed
+
     def _on_drag_data_received(self, _w, ctx, x: int, y: int, sel, _info, etime: int) -> None:
         uris = sel.get_uris() or []
         paths = [unquote(urlparse(u).path) for u in uris if u.startswith("file://")]
@@ -796,7 +822,6 @@ class DockWindow(Gtk.ApplicationWindow):
             return
         _, target = self._hit_test(x, y)
         if target is not None and target.kind == "trash":
-            # Only trash regular user files/folders, never crash on missing paths
             target.launch_with_files(paths)
             Gtk.drag_finish(ctx, True, False, etime)
             return
@@ -804,32 +829,10 @@ class DockWindow(Gtk.ApplicationWindow):
             target.launch_with_files(paths)
             Gtk.drag_finish(ctx, True, False, etime)
             return
-        # Pin .desktop files or folders onto the dock
         changed = False
-        insert_pos = max(0, len(self.pinned) - 1) if self.pinned and self.pinned[-1].kind == "trash" else len(self.pinned)
         for p in paths:
-            if p.endswith(".desktop") and os.path.isfile(p):
-                it = parse_desktop_file(p, pinned=True)
-                if it is not None and all(x.item_id != it.item_id for x in self.pinned):
-                    self.pinned.insert(insert_pos, it)
-                    insert_pos += 1
-                    changed = True
-            elif os.path.isdir(p):
-                item_id = f"folder:{p}"
-                if all(x.item_id != item_id for x in self.pinned):
-                    self.pinned.insert(insert_pos, DockItem(
-                        item_id=item_id,
-                        kind="folder",
-                        name=os.path.basename(p.rstrip("/")) or p,
-                        icon="folder",
-                        folder_path=p,
-                        pinned=True,
-                    ))
-                    insert_pos += 1
-                    changed = True
-        if changed:
-            self._save_pinned()
-            self._sync_windows()
+            if self.pin_path(p):
+                changed = True
         Gtk.drag_finish(ctx, changed, False, etime)
 
     def _add_folder_dialog(self) -> None:
