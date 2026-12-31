@@ -8,6 +8,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gtk
 
+from ndock.docklets.trash import populate_trash_menu
 from ndock.items import DockItem
 from ndock.settings import Settings
 
@@ -15,6 +16,7 @@ from ndock.settings import Settings
 def build_dock_menu(
     item: Optional[DockItem],
     settings: Settings,
+    parent_window: Gtk.Window,
     on_toggle_window: Callable[[object], None],
     on_close_windows: Callable[[List[object]], None],
     on_pin_item: Callable[[DockItem], None],
@@ -22,6 +24,7 @@ def build_dock_menu(
     on_set_visibility: Callable[[str], None],
     on_toggle_mag: Callable[[bool], None],
     on_set_size: Callable[[int], None] | None = None,
+    on_open_prefs: Callable[[], None] | None = None,
     on_refresh: Callable[[], None] = lambda: None,
     on_quit: Callable[[], None] = lambda: None,
 ) -> Gtk.Menu:
@@ -35,44 +38,50 @@ def build_dock_menu(
         return mi
 
     if item is not None:
-        _add("Open New Window" if item.is_running else f"Open {item.name}", item.launch)
-
-        # Open Windows switcher (when 2+ windows belong to this item)
-        if len(item.windows) > 1:
-            win_sub = Gtk.Menu()
-            for w in item.windows:
-                try:
-                    wtitle = w.get_name() or item.name
-                except Exception:
-                    wtitle = item.name
-                if len(wtitle) > 42:
-                    wtitle = wtitle[:41] + "…"
-                wmi = Gtk.MenuItem(label=wtitle)
-                wmi.connect("activate", lambda _w, win=w: on_toggle_window(win))
-                win_sub.append(wmi)
-            root_w = Gtk.MenuItem(label=f"Windows ({len(item.windows)})")
-            root_w.set_submenu(win_sub)
-            menu.append(root_w)
-
-        # Desktop Entry Actions (e.g. New Incognito Window, New Window, Preferences)
-        if item.actions:
+        if item.kind == "trash":
+            _add("Open Trash", item.launch)
             menu.append(Gtk.SeparatorMenuItem())
-            for act_label, act_exec in item.actions:
-                _add(act_label, lambda cmd=act_exec, it=item: it.launch_action(cmd))
-
-        menu.append(Gtk.SeparatorMenuItem())
-        if item.kind == "app" and not item.pinned and item.desktop_path:
-            _add("Keep in Dock", lambda: on_pin_item(item))
-        elif item.pinned and not bool(settings.get("lock_items", False)):
-            _add("Remove from Dock", lambda: on_unpin_item(item))
-
-        if item.is_running:
+            populate_trash_menu(menu, parent_window)
             menu.append(Gtk.SeparatorMenuItem())
-            _add(
-                "Close All Windows" if len(item.windows) > 1 else "Close",
-                lambda: on_close_windows(list(item.windows)),
-            )
-        menu.append(Gtk.SeparatorMenuItem())
+        else:
+            _add("Open New Window" if item.is_running else f"Open {item.name}", item.launch)
+
+            # Open Windows switcher (when 2+ windows belong to this item)
+            if len(item.windows) > 1:
+                win_sub = Gtk.Menu()
+                for w in item.windows:
+                    try:
+                        wtitle = w.get_name() or item.name
+                    except Exception:
+                        wtitle = item.name
+                    if len(wtitle) > 42:
+                        wtitle = wtitle[:41] + "…"
+                    wmi = Gtk.MenuItem(label=wtitle)
+                    wmi.connect("activate", lambda _w, win=w: on_toggle_window(win))
+                    win_sub.append(wmi)
+                root_w = Gtk.MenuItem(label=f"Windows ({len(item.windows)})")
+                root_w.set_submenu(win_sub)
+                menu.append(root_w)
+
+            # Desktop Entry Actions (e.g. New Incognito Window, New Window, Preferences)
+            if item.actions:
+                menu.append(Gtk.SeparatorMenuItem())
+                for act_label, act_exec in item.actions:
+                    _add(act_label, lambda cmd=act_exec, it=item: it.launch_action(cmd))
+
+            menu.append(Gtk.SeparatorMenuItem())
+            if item.kind == "app" and not item.pinned and item.desktop_path:
+                _add("Keep in Dock", lambda: on_pin_item(item))
+            elif item.pinned and not bool(settings.get("lock_items", False)):
+                _add("Remove from Dock", lambda: on_unpin_item(item))
+
+            if item.is_running:
+                menu.append(Gtk.SeparatorMenuItem())
+                _add(
+                    "Close All Windows" if len(item.windows) > 1 else "Close",
+                    lambda: on_close_windows(list(item.windows)),
+                )
+            menu.append(Gtk.SeparatorMenuItem())
 
     # Dock settings quick submenus
     vis_sub = Gtk.Menu()
@@ -113,6 +122,8 @@ def build_dock_menu(
     menu.append(lock_mi)
 
     menu.append(Gtk.SeparatorMenuItem())
+    if on_open_prefs is not None:
+        _add("NDock Settings…", on_open_prefs)
     _add("Refresh Dock", on_refresh)
     _add("Quit NDock", on_quit)
     return menu

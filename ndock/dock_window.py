@@ -15,11 +15,14 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
 from ndock import __app_name__
+from ndock.docklets.folder_stack import draw_folder_stack, show_folder_stack_menu
+from ndock.docklets.trash import trash_icon_name
 from ndock.geometry import sync_icon_geometries
 from ndock.icon_cache import IconCache
-from ndock.items import DockItem, load_default_items, parse_desktop_file
+from ndock.items import DockItem, import_plank_items, load_default_items, parse_desktop_file
 from ndock.matcher import match_window_to_item
 from ndock.menus import build_dock_menu, popup_menu_at
+from ndock.prefs_dialog import NDockPrefsDialog
 from ndock.settings import Settings
 from ndock.tracker import WindowTracker
 from ndock.visibility import compute_should_hide, parabolic_scale
@@ -425,17 +428,21 @@ class DockWindow(Gtk.ApplicationWindow):
                 ix = cur_x + ease_off
                 iy = baseline_y - draw_sz - bounce_off
 
-            win_fb = None
-            if it.windows:
-                try:
-                    win_fb = it.windows[0].get_icon()
-                except Exception:
-                    win_fb = None
-            icon_name = "user-trash" if it.kind == "trash" else it.icon
-            pb = self.icons.get(icon_name, draw_sz, fallback=win_fb)
-            if pb is not None and not is_dragged:
-                Gdk.cairo_set_source_pixbuf(cr, pb, ix, iy)
-                cr.paint()
+            if it.kind == "folder" and it.folder_path:
+                if not is_dragged:
+                    draw_folder_stack(cr, self.icons, it.folder_path, ix, iy, draw_sz)
+            else:
+                win_fb = None
+                if it.windows:
+                    try:
+                        win_fb = it.windows[0].get_icon()
+                    except Exception:
+                        win_fb = None
+                icon_name = trash_icon_name() if it.kind == "trash" else it.icon
+                pb = self.icons.get(icon_name, draw_sz, fallback=win_fb)
+                if pb is not None and not is_dragged:
+                    Gdk.cairo_set_source_pixbuf(cr, pb, ix, iy)
+                    cr.paint()
 
             if it.is_running:
                 dot_y = baseline_y + 5.5
@@ -645,6 +652,8 @@ class DockWindow(Gtk.ApplicationWindow):
                         break
                 self._zoom_target = 1.0
                 self._start_anim()
+            elif it.kind == "folder" and it.folder_path:
+                show_folder_stack_menu(self, it.folder_path, ev)
             else:
                 if it.is_running:
                     self.tracker.toggle_windows(it.windows)
@@ -716,10 +725,27 @@ class DockWindow(Gtk.ApplicationWindow):
         self._evaluate_visibility()
         self._start_anim()
 
+    def open_prefs(self) -> None:
+        def _apply() -> None:
+            self._reposition()
+            self._evaluate_visibility()
+            self._sync_windows()
+            self._area.queue_draw()
+
+        def _imp() -> None:
+            imported = import_plank_items()
+            if imported:
+                self.pinned = imported
+                self._save_pinned()
+                self._sync_windows()
+
+        NDockPrefsDialog(self, self.settings, _apply, on_import_plank=_imp)
+
     def _show_menu(self, it: Optional[DockItem], ev: Gdk.EventButton) -> None:
         menu = build_dock_menu(
             item=it,
             settings=self.settings,
+            parent_window=self,
             on_toggle_window=lambda w: self.tracker.toggle_windows([w]),
             on_close_windows=lambda ws: self.tracker.close_windows(ws),
             on_pin_item=lambda x: (setattr(x, "pinned", True), self.pinned.append(x), self._save_pinned(), self._sync_windows()),
@@ -727,6 +753,7 @@ class DockWindow(Gtk.ApplicationWindow):
             on_set_visibility=self._set_visibility,
             on_toggle_mag=lambda val: (self.settings.set("magnification", val), self._area.queue_draw()),
             on_set_size=lambda sz: (self.settings.set("icon_size", sz), self._reposition()),
+            on_open_prefs=self.open_prefs,
             on_refresh=self._sync_windows,
             on_quit=lambda: self.get_application().quit(),
         )

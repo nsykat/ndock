@@ -43,6 +43,7 @@ class NDockApplication(Gtk.Application):
         )
         self.settings = Settings()
         self._win: DockWindow | None = None
+        self._open_prefs_on_start = False
 
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
@@ -54,6 +55,9 @@ class NDockApplication(Gtk.Application):
             self._win.show_all()
         else:
             self._win.present()
+        if self._open_prefs_on_start:
+            self._open_prefs_on_start = False
+            self._win.open_prefs()
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -66,4 +70,5 @@ def main(argv: List[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = NDockApplication()
+    app._open_prefs_on_start = "--prefs" in args
     return int(app.run([a for a in args if a not in ("--replace", "--prefs")]))
