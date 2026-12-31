@@ -1,0 +1,13 @@
+[project]
+name = "ndock"
+version = "0.1.0"
+description = "Lightweight macOS-style dark frosted-glass dock for NOS and Linux desktops"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.9"
+
+[project.scripts]
+ndock = "ndock.app:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

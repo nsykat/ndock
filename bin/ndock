@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Launcher script for NDock."""
+import os
+import sys
+
+# Ensure installed package directory or local checkout is importable
+_HERE = os.path.dirname(os.path.realpath(__file__))
+for _cand in ("/usr/lib/ndock", os.path.dirname(_HERE)):
+    if os.path.isdir(os.path.join(_cand, "ndock")) and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from ndock.app import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="48%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
+    </linearGradient>
+    <linearGradient id="topSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f0f9ff" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="dockGlass" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#020617" stop-opacity="0.86"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed macOS squircle (filter-free for crisp librsvg rendering) -->
+  <rect x="4" y="6" width="120" height="120" rx="28" fill="#020617" fill-opacity="0.28"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgGrad)"/>
+  <rect x="4" y="4" width="120" height="60" rx="28" fill="url(#topSheen)"/>
+  <rect x="4.8" y="4.8" width="118.4" height="118.4" rx="27.2" fill="none" stroke="url(#rimGrad)" stroke-width="1.6"/>
+
+  <!-- Subtle stylized wallpaper wave -->
+  <path d="M10 66 Q40 42 70 60 T118 50 L118 96 Q70 108 10 96 Z" fill="#e0f2fe" fill-opacity="0.16"/>
+
+  <!-- Frosted dark-glass dock pill -->
+  <rect x="14" y="72" width="100" height="32" rx="11" fill="url(#dockGlass)"/>
+  <rect x="14.7" y="72.7" width="98.6" height="30.6" rx="10.3" fill="none" stroke="#bae6fd" stroke-opacity="0.55" stroke-width="1.4"/>
+
+  <!-- Crisp mini macOS-style dock icons -->
+  <rect x="22" y="78" width="16" height="16" rx="4.5" fill="#38bdf8"/>
+  <rect x="44" y="78" width="16" height="16" rx="4.5" fill="#34d399"/>
+  <rect x="66" y="78" width="16" height="16" rx="4.5" fill="#f59e0b"/>
+  <rect x="88" y="78" width="16" height="16" rx="4.5" fill="#f472b6"/>
+
+  <!-- Running indicator dots -->
+  <circle cx="30" cy="98.5" r="1.9" fill="#e0f2fe"/>
+  <circle cx="52" cy="98.5" r="1.9" fill="#e0f2fe"/>
+  <circle cx="96" cy="98.5" r="1.9" fill="#e0f2fe" fill-opacity="0.7"/>
+
+  <!-- Clean geometric 'N' mark floating above dock -->
+  <path d="M51 54 V30 L77 54 V30"
+        fill="none" stroke="#0c4a6e" stroke-opacity="0.22" stroke-width="7.8"
+        stroke-linecap="round" stroke-linejoin="round" transform="translate(0,1.6)"/>
+  <path d="M51 54 V30 L77 54 V30"
+        fill="none" stroke="#f0f9ff" stroke-width="6.8"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

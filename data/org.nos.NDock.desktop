@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=NDock
+GenericName=Application Dock
+Comment=Lightweight macOS-style dark frosted-glass dock for NOS and Linux desktops
+Exec=ndock
+Icon=org.nos.NDock
+Terminal=false
+StartupNotify=false
+StartupWMClass=org.nos.NDock
+Categories=Utility;DesktopSettings;GTK;
+Actions=prefs;
+
+[Desktop Action prefs]
+Name=Preferences
+Exec=ndock --prefs

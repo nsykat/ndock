@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.nos.NDock</id>
+  <name>NDock</name>
+  <summary>Lightweight macOS-style dark frosted-glass dock for NOS and Linux desktops</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>NDock is a lightweight, zero-bamfdaemon macOS-style dock and taskbar built with Python 3, GTK 3, Cairo, and libwnck-3.</p>
+  </description>
+  <launchable type="desktop-id">org.nos.NDock.desktop</launchable>
+  <url type="homepage">https://github.com/nsykat/ndock</url>
+</component>

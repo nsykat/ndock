@@ -1,0 +1,44 @@
+/* NDock — Dark Frosted-Glass NOS Theme */
+
+.ndock-root,
+window.background {
+    background-color: #0b1020;
+    color: #e6eef8;
+    font-family: "Inter", "Noto Sans", "Noto Sans Bengali", sans-serif;
+    font-size: 9.8pt;
+}
+
+window.popup,
+window.popup decoration,
+window.popup > box,
+.popup {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+menu {
+    background-color: rgba(17, 25, 45, 0.96);
+    border: 1px solid rgba(186, 230, 253, 0.22);
+    border-radius: 12px;
+    padding: 6px;
+    color: #f1f5f9;
+    background-clip: padding-box;
+}
+
+menuitem {
+    border-radius: 7px;
+    padding: 5px 12px;
+}
+
+menuitem:hover {
+    background-color: rgba(14, 165, 233, 0.28);
+    color: #ffffff;
+}
+
+menu separator {
+    background-color: rgba(148, 163, 184, 0.16);
+    min-height: 1px;
+    margin: 4px 8px;
+}
