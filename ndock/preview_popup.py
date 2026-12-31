@@ -32,8 +32,6 @@ def prune_thumb_cache(alive_xids: set[int]) -> None:
 
 def snapshot_window_thumb(win) -> Optional[GdkPixbuf.Pixbuf]:
     """Capture a scaled X11 thumbnail if visible and store it in _THUMB_CACHE."""
-    if GdkX11 is None:
-        return None
     try:
         xid = int(win.get_xid())
     except Exception:
@@ -44,19 +42,47 @@ def snapshot_window_thumb(win) -> Optional[GdkPixbuf.Pixbuf]:
         display = Gdk.Display.get_default()
         if display is None:
             return _THUMB_CACHE.get(xid)
-        gw = GdkX11.X11Window.foreign_new_for_display(display, xid)
-        if gw is None:
-            return _THUMB_CACHE.get(xid)
-        w = gw.get_width()
-        h = gw.get_height()
-        if w <= 1 or h <= 1:
-            return _THUMB_CACHE.get(xid)
-        raw = Gdk.pixbuf_get_from_window(gw, 0, 0, w, h)
+        raw = None
+        if GdkX11 is not None:
+            try:
+                display.error_trap_push()
+                gw = GdkX11.X11Window.foreign_new_for_display(display, xid)
+                if gw is not None:
+                    w = gw.get_width()
+                    h = gw.get_height()
+                    if w > 1 and h > 1:
+                        raw = Gdk.pixbuf_get_from_window(gw, 0, 0, w, h)
+                display.error_trap_pop_ignored()
+            except Exception:
+                raw = None
+        # Fallback: crop active/visible window geometry from default root window
+        # (works reliably for Chrome/Electron/EGL windows where foreign grab fails).
+        if raw is None:
+            root = Gdk.get_default_root_window()
+            if root is not None:
+                gx, gy, gw_w, gw_h = win.get_geometry()
+                rw = root.get_width()
+                rh = root.get_height()
+                cx = max(0, int(gx))
+                cy = max(0, int(gy))
+                cw = min(int(gw_w), rw - cx)
+                ch = min(int(gw_h), rh - cy)
+                if cw > 10 and ch > 10:
+                    try:
+                        display.error_trap_push()
+                        raw = Gdk.pixbuf_get_from_window(root, cx, cy, cw, ch)
+                        display.error_trap_pop_ignored()
+                    except Exception:
+                        raw = None
         if raw is None:
             return _THUMB_CACHE.get(xid)
-        scale = min(_THUMB_W / w, _THUMB_H / h)
-        nw = max(1, int(round(w * scale)))
-        nh = max(1, int(round(h * scale)))
+        rw_px = raw.get_width()
+        rh_px = raw.get_height()
+        if rw_px <= 1 or rh_px <= 1:
+            return _THUMB_CACHE.get(xid)
+        scale = min(_THUMB_W / rw_px, _THUMB_H / rh_px)
+        nw = max(1, int(round(rw_px * scale)))
+        nh = max(1, int(round(rh_px * scale)))
         pb = raw.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
         if pb is not None:
             _THUMB_CACHE[xid] = pb
