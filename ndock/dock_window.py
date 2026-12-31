@@ -23,7 +23,7 @@ from ndock.items import DockItem, import_plank_items, load_default_items, parse_
 from ndock.matcher import match_window_to_item
 from ndock.menus import build_dock_menu, popup_menu_at
 from ndock.prefs_dialog import NDockPrefsDialog
-from ndock.preview_popup import WindowPreviewPopup
+from ndock.preview_popup import WindowPreviewPopup, prune_thumb_cache, snapshot_window_thumb
 from ndock.settings import Settings
 from ndock.tracker import WindowTracker
 from ndock.visibility import compute_should_hide, parabolic_scale
@@ -125,6 +125,18 @@ class DockWindow(Gtk.ApplicationWindow):
         self.tracker = WindowTracker(self._schedule_sync)
         self._sync_windows()
         self.connect("realize", lambda *_: self._update_input_shape())
+        # Light periodic snapshot of the single active unminimized window
+        # so hover preview cards show real screenshots even after minimizing.
+        GLib.timeout_add(2500, self._snapshot_active_window)
+
+    def _snapshot_active_window(self) -> bool:
+        try:
+            active = self.tracker.get_active_window()
+            if active is not None and not active.is_minimized():
+                snapshot_window_thumb(active)
+        except Exception:
+            pass
+        return True
 
     @property
     def _icon_size(self) -> int:
@@ -205,6 +217,16 @@ class DockWindow(Gtk.ApplicationWindow):
                     unpinned_map[key].active = True
 
         self.unpinned = list(unpinned_map.values())
+        # Keep cached thumbnails pruned & warm for currently visible windows
+        alive_xids: set[int] = set()
+        for win in self.tracker.get_windows():
+            try:
+                alive_xids.add(int(win.get_xid()))
+            except Exception:
+                pass
+            if win is active_win:
+                snapshot_window_thumb(win)
+        prune_thumb_cache(alive_xids)
         self._reposition()
         self._evaluate_visibility()
         self._area.queue_draw()

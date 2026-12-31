@@ -20,35 +20,53 @@ from ndock.items import DockItem
 
 _THUMB_W = 196
 _THUMB_H = 122
+_THUMB_CACHE: dict[int, GdkPixbuf.Pixbuf] = {}
 
 
-def _capture_window_thumb(win) -> Optional[GdkPixbuf.Pixbuf]:
-    """Capture a scaled X11 thumbnail of a mapped, unminimized window (or None)."""
+def prune_thumb_cache(alive_xids: set[int]) -> None:
+    """Drop cached thumbnails for closed windows to prevent memory growth."""
+    for xid in list(_THUMB_CACHE.keys()):
+        if xid not in alive_xids:
+            _THUMB_CACHE.pop(xid, None)
+
+
+def snapshot_window_thumb(win) -> Optional[GdkPixbuf.Pixbuf]:
+    """Capture a scaled X11 thumbnail if visible and store it in _THUMB_CACHE."""
     if GdkX11 is None:
         return None
     try:
+        xid = int(win.get_xid())
+    except Exception:
+        return None
+    try:
         if win.is_minimized():
-            return None
+            return _THUMB_CACHE.get(xid)
         display = Gdk.Display.get_default()
         if display is None:
-            return None
-        xid = int(win.get_xid())
+            return _THUMB_CACHE.get(xid)
         gw = GdkX11.X11Window.foreign_new_for_display(display, xid)
         if gw is None:
-            return None
+            return _THUMB_CACHE.get(xid)
         w = gw.get_width()
         h = gw.get_height()
         if w <= 1 or h <= 1:
-            return None
+            return _THUMB_CACHE.get(xid)
         raw = Gdk.pixbuf_get_from_window(gw, 0, 0, w, h)
         if raw is None:
-            return None
+            return _THUMB_CACHE.get(xid)
         scale = min(_THUMB_W / w, _THUMB_H / h)
         nw = max(1, int(round(w * scale)))
         nh = max(1, int(round(h * scale)))
-        return raw.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+        pb = raw.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+        if pb is not None:
+            _THUMB_CACHE[xid] = pb
+        return pb
     except Exception:
-        return None
+        return _THUMB_CACHE.get(xid)
+
+
+def _capture_window_thumb(win) -> Optional[GdkPixbuf.Pixbuf]:
+    return snapshot_window_thumb(win)
 
 
 class WindowPreviewPopup(Gtk.Window):
