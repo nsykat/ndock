@@ -59,10 +59,13 @@ class DockWindow(Gtk.ApplicationWindow):
         self._anim_id: int = 0
         self._hide_timer_id: int = 0
         self._win_pos: Tuple[int, int] = (0, 0)
-        # Drag-to-reorder state
+        # Smooth macOS drag-to-reorder state
         self._drag_item: Optional[DockItem] = None
         self._drag_start_x: float = 0.0
+        self._drag_grab_off: float = 0.0
+        self._drag_cur_x: float = 0.0
         self._drag_moved: bool = False
+        self._slot_offsets: Dict[str, float] = {}  # visual X ease offset per item_id
 
         self.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.set_decorated(False)
@@ -308,6 +311,15 @@ class DockWindow(Gtk.ApplicationWindow):
         else:
             self._zoom_progress = self._zoom_target
 
+        # Smooth icon reorder slide easing (macOS glide)
+        for key in list(self._slot_offsets.keys()):
+            val = self._slot_offsets[key]
+            if abs(val) > 0.4:
+                self._slot_offsets[key] = val * 0.72
+                dirty = True
+            else:
+                self._slot_offsets.pop(key, None)
+
         # Clean expired launch bounces
         expired = [k for k, t in self._bounce_until.items() if now >= t]
         for k in expired:
@@ -395,8 +407,19 @@ class DockWindow(Gtk.ApplicationWindow):
                 phase = (self._bounce_until[it.item_id] - now) * 7.5
                 bounce_off = abs(math.sin(phase)) * 12.0
 
-            ix = cur_x
-            iy = baseline_y - draw_sz - bounce_off
+            is_dragged = self._drag_moved and it is self._drag_item
+            ease_off = self._slot_offsets.get(it.item_id, 0.0)
+            if is_dragged:
+                draw_sz = int(round(isz * 1.12))
+                ix = self._drag_cur_x - self._drag_grab_off
+                iy = baseline_y - draw_sz - 6.0
+                # Soft elevated shadow under dragged icon
+                _rounded_rect(cr, ix + 4, baseline_y - 4, draw_sz - 8, 5, 2.5)
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.36)
+                cr.fill()
+            else:
+                ix = cur_x + ease_off
+                iy = baseline_y - draw_sz - bounce_off
 
             win_fb = None
             if it.windows:
@@ -406,7 +429,7 @@ class DockWindow(Gtk.ApplicationWindow):
                     win_fb = None
             icon_name = "user-trash" if it.kind == "trash" else it.icon
             pb = self.icons.get(icon_name, draw_sz, fallback=win_fb)
-            if pb is not None:
+            if pb is not None and not is_dragged:
                 Gdk.cairo_set_source_pixbuf(cr, pb, ix, iy)
                 cr.paint()
 
@@ -425,6 +448,27 @@ class DockWindow(Gtk.ApplicationWindow):
 
             self._item_rects.append((int(ix), int(iy), draw_sz, draw_sz + 8, it))
             cur_x += draw_sz + sp
+
+        # Draw dragged icon last so it glides cleanly on top of neighbors
+        drag_draw_info = None
+        for idx, (it, sc) in enumerate(zip(items, scales)):
+            if it.kind == "separator":
+                continue
+            if self._drag_moved and it is self._drag_item:
+                drag_draw_info = (it, int(round(isz * 1.12)), self._drag_cur_x - self._drag_grab_off, baseline_y - int(round(isz * 1.12)) - 6.0)
+                break
+        if drag_draw_info is not None:
+            dit, dsz, dix, diy = drag_draw_info
+            win_fb = None
+            if dit.windows:
+                try:
+                    win_fb = dit.windows[0].get_icon()
+                except Exception:
+                    win_fb = None
+            dpb = self.icons.get("user-trash" if dit.kind == "trash" else dit.icon, dsz, fallback=win_fb)
+            if dpb is not None:
+                Gdk.cairo_set_source_pixbuf(cr, dpb, dix, diy)
+                cr.paint()
 
         # Sync Compiz macOS Genie targets whenever visible
         if self._hide_progress < 0.25:
@@ -452,18 +496,37 @@ class DockWindow(Gtk.ApplicationWindow):
         idx, target_it = self._hit_test(ev.x, ev.y)
         self._hovered_idx = idx
 
-        # Internal drag-to-reorder pinned icons (respects lock_items)
+        # Smooth macOS drag-to-reorder pinned icons (respects lock_items)
         if self._drag_item is not None and not bool(self.settings.get("lock_items", False)):
-            if abs(ev.x - self._drag_start_x) > 8:
+            self._drag_cur_x = ev.x
+            if abs(ev.x - self._drag_start_x) > 6:
                 self._drag_moved = True
-            if self._drag_moved and target_it is not None and target_it is not self._drag_item and target_it in self.pinned:
-                try:
-                    a = self.pinned.index(self._drag_item)
-                    b = self.pinned.index(target_it)
-                    self.pinned[a], self.pinned[b] = self.pinned[b], self.pinned[a]
+                self._zoom_target = 0.0  # Keep neighbors steady while gliding
+            if self._drag_moved and self._drag_item in self.pinned:
+                old_idx = self.pinned.index(self._drag_item)
+                step = self._icon_size + self._spacing
+                # Midpoint crossing check (prevents jittery back-and-forth swaps)
+                new_idx = old_idx
+                for rx, _ry, rw, _rh, rit in self._item_rects:
+                    if rit is self._drag_item or rit not in self.pinned:
+                        continue
+                    center = rx + rw / 2.0
+                    ridx = self.pinned.index(rit)
+                    if ridx < old_idx and ev.x < center:
+                        new_idx = min(new_idx, ridx)
+                    elif ridx > old_idx and ev.x > center:
+                        new_idx = max(new_idx, ridx)
+                if new_idx != old_idx:
+                    # Seed smooth opposing slide offsets for displaced neighbors
+                    shift = step if new_idx < old_idx else -step
+                    lo, hi = min(old_idx, new_idx), max(old_idx, new_idx)
+                    for k in range(lo, hi + 1):
+                        if k != old_idx:
+                            nid = self.pinned[k].item_id
+                            self._slot_offsets[nid] = self._slot_offsets.get(nid, 0.0) - shift
+                    moved_item = self.pinned.pop(old_idx)
+                    self.pinned.insert(new_idx, moved_item)
                     self._save_pinned()
-                except ValueError:
-                    pass
 
         self._start_anim()
         self._area.queue_draw()
@@ -491,6 +554,12 @@ class DockWindow(Gtk.ApplicationWindow):
             if it.pinned:
                 self._drag_item = it
                 self._drag_start_x = ev.x
+                self._drag_cur_x = ev.x
+                self._drag_grab_off = self._icon_size / 2.0
+                for rx, _ry, rw, _rh, rit in self._item_rects:
+                    if rit is it:
+                        self._drag_grab_off = ev.x - rx
+                        break
                 self._drag_moved = False
                 return True
             if it.is_running:
@@ -512,7 +581,16 @@ class DockWindow(Gtk.ApplicationWindow):
             moved = self._drag_moved
             self._drag_item = None
             self._drag_moved = False
-            if not moved:
+            if moved:
+                # Ease dropped icon cleanly into its resting slot
+                for rx, _ry, _rw, _rh, rit in self._item_rects:
+                    if rit is it:
+                        cur_draw_x = self._drag_cur_x - self._drag_grab_off
+                        self._slot_offsets[it.item_id] = cur_draw_x - rx
+                        break
+                self._zoom_target = 1.0
+                self._start_anim()
+            else:
                 if it.is_running:
                     self.tracker.toggle_windows(it.windows)
                 else:
