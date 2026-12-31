@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -12,10 +13,11 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 from ndock import __app_name__
 from ndock.docklets.folder_stack import draw_folder_stack, show_folder_stack_menu
+from ndock.docklets.stack_popup import FolderStackPopup
 from ndock.docklets.trash import trash_icon_name
 from ndock.geometry import sync_icon_geometries
 from ndock.icon_cache import IconCache
@@ -25,10 +27,30 @@ from ndock.menus import build_dock_menu, popup_menu_at
 from ndock.prefs_dialog import NDockPrefsDialog
 from ndock.preview_popup import WindowPreviewPopup, prune_thumb_cache, snapshot_window_thumb
 from ndock.settings import Settings
+from ndock.tooltip_popup import DockTooltipPopup
 from ndock.tracker import WindowTracker
 from ndock.visibility import compute_should_hide, parabolic_scale
 
 _URI_TARGETS = [Gtk.TargetEntry.new("text/uri-list", 0, 1)]
+_BADGE_RE = re.compile(r"(?:\((\d{1,3})\)|^\[(\d{1,3})\])")
+
+
+def _badge_for_item(it: DockItem) -> Optional[str]:
+    """Return 'N' unread count, '' for dot urgency, or None."""
+    urgent = False
+    for w in it.windows:
+        try:
+            title = w.get_name() or ""
+            m = _BADGE_RE.search(title)
+            if m:
+                n = int(m.group(1) or m.group(2))
+                if n > 0:
+                    return "99+" if n > 99 else str(n)
+            if w.needs_attention() or w.or_transient_needs_attention():
+                urgent = True
+        except Exception:
+            continue
+    return "" if urgent else None
 
 
 def _rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
@@ -63,14 +85,19 @@ class DockWindow(Gtk.ApplicationWindow):
         self._anim_id: int = 0
         self._hide_timer_id: int = 0
         self._win_pos: Tuple[int, int] = (0, 0)
-        # Smooth macOS drag-to-reorder state
+        # Smooth macOS drag-to-reorder & drag-off-to-remove (poof) state
         self._drag_item: Optional[DockItem] = None
         self._drag_start_x: float = 0.0
+        self._drag_start_y: float = 0.0
         self._drag_grab_off: float = 0.0
         self._drag_cur_x: float = 0.0
+        self._drag_cur_y: float = 0.0
         self._drag_moved: bool = False
-        self._slot_offsets: Dict[str, float] = {}  # visual X ease offset per item_id
-        # Live macOS drag-resize state (drag top edge of dock pill or separator)
+        self._drag_poof_armed: bool = False
+        self._slot_offsets: Dict[str, float] = {}  # visual ease offset per item_id
+        self._poofs: List[Tuple[float, float, float]] = []  # (x, y, start_monotonic)
+        self._minimized_items: List[DockItem] = []
+        # Live macOS drag-resize state (drag inner edge of dock pill)
         self._resizing: bool = False
         self._resize_start_y: float = 0.0
         self._resize_start_size: int = 48
@@ -99,6 +126,8 @@ class DockWindow(Gtk.ApplicationWindow):
             on_close=lambda w: self.tracker.close_windows([w]),
             on_hover_change=self._on_preview_hover,
         )
+        self._tooltip = DockTooltipPopup()
+        self._stack_popup = FolderStackPopup(self.icons)
 
         self._area = Gtk.DrawingArea()
         self._area.add_events(
@@ -166,11 +195,24 @@ class DockWindow(Gtk.ApplicationWindow):
         return max(16, extra + 18)  # extra room for zoom + bounce
 
     @property
+    def _position(self) -> str:
+        p = str(self.settings.get("position", "bottom")).lower()
+        return p if p in ("bottom", "left", "right") else "bottom"
+
+    @property
+    def _is_vertical(self) -> bool:
+        return self._position in ("left", "right")
+
+    @property
     def _all_items(self) -> List[DockItem]:
-        if not self.unpinned:
-            return list(self.pinned)
-        sep = DockItem(item_id="__sep__", kind="separator", name="", pinned=False)
-        return [*self.pinned, sep, *self.unpinned]
+        out: List[DockItem] = list(self.pinned)
+        if self.unpinned:
+            out.append(DockItem(item_id="__sep__", kind="separator", name="", pinned=False))
+            out.extend(self.unpinned)
+        if self._minimized_items:
+            out.append(DockItem(item_id="__sep_min__", kind="separator", name="", pinned=False))
+            out.extend(self._minimized_items)
+        return out
 
     def _schedule_sync(self) -> None:
         if self._sync_pending:
@@ -217,6 +259,29 @@ class DockWindow(Gtk.ApplicationWindow):
                     unpinned_map[key].active = True
 
         self.unpinned = list(unpinned_map.values())
+        # Collect minimized windows for optional macOS right-hand thumbnail mini-section
+        min_items: List[DockItem] = []
+        if bool(self.settings.get("show_minimized_section", True)):
+            for win in self.tracker.get_windows():
+                try:
+                    if not win.is_minimized():
+                        continue
+                    xid = int(win.get_xid())
+                    title = win.get_name() or "Window"
+                except Exception:
+                    continue
+                mi = DockItem(
+                    item_id=f"min:{xid}",
+                    kind="minimized",
+                    name=title,
+                    icon="window-symbolic",
+                    pinned=False,
+                )
+                mi.windows = [win]
+                min_items.append(mi)
+                if len(min_items) >= 4:
+                    break
+        self._minimized_items = min_items
         # Keep cached thumbnails pruned & warm for currently visible windows
         alive_xids: set[int] = set()
         for win in self.tracker.get_windows():
@@ -244,9 +309,11 @@ class DockWindow(Gtk.ApplicationWindow):
         return max(80, inner_w + self._pad_x * 2 + extra_w)
 
     def _dock_dimensions(self) -> Tuple[int, int]:
-        pill_w = self._pill_width()
-        pill_h = self._icon_size + self._pad_y * 2 + 8
-        return pill_w + 16, pill_h + self._zoom_headroom + 8
+        pill_len = self._pill_width()
+        pill_thick = self._icon_size + self._pad_y * 2 + 8
+        if self._is_vertical:
+            return pill_thick + self._zoom_headroom + 8, pill_len + 16
+        return pill_len + 16, pill_thick + self._zoom_headroom + 8
 
     def _schedule_resize_reposition(self) -> None:
         if self._resize_timer_id:
@@ -283,8 +350,16 @@ class DockWindow(Gtk.ApplicationWindow):
         self._area.set_size_request(win_w, win_h)
         self.resize(win_w, win_h)
         sx, sy, sw, sh = self._screen_bounds()
-        x = sx + (sw - win_w) // 2
-        y = sy + sh - win_h - 2
+        pos = self._position
+        if pos == "left":
+            x = sx + 2
+            y = sy + (sh - win_h) // 2
+        elif pos == "right":
+            x = sx + sw - win_w - 2
+            y = sy + (sh - win_h) // 2
+        else:
+            x = sx + (sw - win_w) // 2
+            y = sy + sh - win_h - 2
         self._win_pos = (max(sx, x), max(sy, y))
         self.move(self._win_pos[0], self._win_pos[1])
         self._update_input_shape()
@@ -292,15 +367,20 @@ class DockWindow(Gtk.ApplicationWindow):
 
     def _pill_rect(self) -> Tuple[int, int, int, int]:
         win_w, win_h = self._dock_dimensions()
-        pill_h = self._icon_size + self._pad_y * 2 + 8
+        pill_thick = self._icon_size + self._pad_y * 2 + 8
         isz = self._icon_size
         sp = self._spacing
         items = self._all_items
-        inner_w = sum(10 if it.kind == "separator" else isz for it in items) + max(0, len(items) - 1) * sp
-        base_pill_w = max(80, inner_w + self._pad_x * 2)
-        px = (win_w - base_pill_w) // 2
-        py = win_h - pill_h - 6
-        return px, py, base_pill_w, pill_h
+        inner_len = sum(10 if it.kind == "separator" else isz for it in items) + max(0, len(items) - 1) * sp
+        base_pill_len = max(80, inner_len + self._pad_x * 2)
+        pos = self._position
+        if pos == "left":
+            return 6, (win_h - base_pill_len) // 2, pill_thick, base_pill_len
+        if pos == "right":
+            return win_w - pill_thick - 6, (win_h - base_pill_len) // 2, pill_thick, base_pill_len
+        px = (win_w - base_pill_len) // 2
+        py = win_h - pill_thick - 6
+        return px, py, base_pill_len, pill_thick
 
     def _update_input_shape(self) -> None:
         gdk_win = self.get_window()
@@ -308,12 +388,24 @@ class DockWindow(Gtk.ApplicationWindow):
             return
         win_w, win_h = self._dock_dimensions()
         px, py, pw, ph = self._pill_rect()
+        pos = self._position
         if self._hide_progress > 0.85:
-            # Thin bottom trigger strip so cursor at bottom edge wakes the dock immediately
-            reg = cairo.Region(cairo.RectangleInt(px, win_h - 6, pw, 6))
+            if pos == "left":
+                reg = cairo.Region(cairo.RectangleInt(0, py, 6, ph))
+            elif pos == "right":
+                reg = cairo.Region(cairo.RectangleInt(win_w - 6, py, 6, ph))
+            else:
+                reg = cairo.Region(cairo.RectangleInt(px, win_h - 6, pw, 6))
         else:
-            slide = int(round(self._hide_progress * (ph + 8)))
-            reg = cairo.Region(cairo.RectangleInt(max(0, px - 12), max(0, py + slide - 6), min(win_w, pw + 24), ph + 12))
+            if pos == "left":
+                slide = int(round(self._hide_progress * (pw + 8)))
+                reg = cairo.Region(cairo.RectangleInt(max(0, px - slide - 6), max(0, py - 12), min(win_w, pw + 12), min(win_h, ph + 24)))
+            elif pos == "right":
+                slide = int(round(self._hide_progress * (pw + 8)))
+                reg = cairo.Region(cairo.RectangleInt(max(0, px + slide - 6), max(0, py - 12), min(win_w, pw + 12), min(win_h, ph + 24)))
+            else:
+                slide = int(round(self._hide_progress * (ph + 8)))
+                reg = cairo.Region(cairo.RectangleInt(max(0, px - 12), max(0, py + slide - 6), min(win_w, pw + 24), ph + 12))
         try:
             gdk_win.input_shape_combine_region(reg, 0, 0)
         except Exception:
@@ -400,6 +492,11 @@ class DockWindow(Gtk.ApplicationWindow):
         for k in expired:
             self._bounce_until.pop(k, None)
         if self._bounce_until:
+            dirty = True
+
+        # Clean expired poof bursts (380ms)
+        self._poofs = [p for p in self._poofs if (now - p[2]) < 0.38]
+        if self._poofs:
             dirty = True
 
         self._update_input_shape()
@@ -499,6 +596,27 @@ class DockWindow(Gtk.ApplicationWindow):
             if it.kind == "folder" and it.folder_path:
                 if not is_dragged:
                     draw_folder_stack(cr, self.icons, it.folder_path, ix, iy, draw_sz)
+            elif it.kind == "minimized" and it.windows:
+                mwin = it.windows[0]
+                mpb = snapshot_window_thumb(mwin)
+                cr.save()
+                _rounded_rect(cr, ix, iy + 4, draw_sz, draw_sz - 6, 7)
+                cr.set_source_rgba(0.08, 0.12, 0.22, 0.92)
+                cr.fill_preserve()
+                cr.clip()
+                if mpb is not None:
+                    sc_t = max(draw_sz / max(1, mpb.get_width()), (draw_sz - 6) / max(1, mpb.get_height()))
+                    tw = max(1, int(round(mpb.get_width() * sc_t)))
+                    th = max(1, int(round(mpb.get_height() * sc_t)))
+                    scaled = mpb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
+                    if scaled is not None:
+                        Gdk.cairo_set_source_pixbuf(cr, scaled, ix + (draw_sz - tw) / 2, iy + 4 + (draw_sz - 6 - th) / 2)
+                        cr.paint()
+                cr.restore()
+                _rounded_rect(cr, ix, iy + 4, draw_sz, draw_sz - 6, 7)
+                cr.set_source_rgba(0.73, 0.90, 0.99, 0.32)
+                cr.set_line_width(1.0)
+                cr.stroke()
             else:
                 win_fb = None
                 if it.windows:
@@ -511,6 +629,35 @@ class DockWindow(Gtk.ApplicationWindow):
                 if pb is not None and not is_dragged:
                     Gdk.cairo_set_source_pixbuf(cr, pb, ix, iy)
                     cr.paint()
+
+            # Red macOS notification / unread count badge pill
+            if bool(self.settings.get("show_badges", True)) and not is_dragged and it.kind == "app" and it.windows:
+                badge = _badge_for_item(it)
+                if badge is not None:
+                    if badge == "":
+                        cr.arc(ix + draw_sz - 5, iy + 6, 5.0, 0, 2 * math.pi)
+                        cr.set_source_rgba(0.94, 0.27, 0.27, 0.98)
+                        cr.fill_preserve()
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
+                        cr.set_line_width(1.1)
+                        cr.stroke()
+                    else:
+                        bw = max(16, len(badge) * 7 + 8)
+                        bh = 16
+                        bx = ix + draw_sz - bw + 2
+                        by = iy - 1
+                        _rounded_rect(cr, bx, by, bw, bh, 8)
+                        cr.set_source_rgba(0.94, 0.27, 0.27, 0.98)
+                        cr.fill_preserve()
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.82)
+                        cr.set_line_width(1.0)
+                        cr.stroke()
+                        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                        cr.set_font_size(9.5)
+                        ext = cr.text_extents(badge)
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+                        cr.move_to(bx + (bw - ext.width) / 2.0 - ext.x_bearing, by + (bh - ext.height) / 2.0 - ext.y_bearing)
+                        cr.show_text(badge)
 
             if it.is_running:
                 dot_y = baseline_y + 5.5
@@ -546,8 +693,28 @@ class DockWindow(Gtk.ApplicationWindow):
                     win_fb = None
             dpb = self.icons.get("user-trash" if dit.kind == "trash" else dit.icon, dsz, fallback=win_fb)
             if dpb is not None:
-                Gdk.cairo_set_source_pixbuf(cr, dpb, dix, diy)
-                cr.paint()
+                if self._drag_poof_armed:
+                    cr.save()
+                    cr.paint_with_alpha(0.0)
+                    Gdk.cairo_set_source_pixbuf(cr, dpb, dix, diy - 18)
+                    cr.paint_with_alpha(0.45)
+                    cr.restore()
+                else:
+                    Gdk.cairo_set_source_pixbuf(cr, dpb, dix, diy)
+                    cr.paint()
+
+        # Render active macOS drag-off poof cloud bursts
+        for px_f, py_f, t0 in self._poofs:
+            prog = min(1.0, (now - t0) / 0.38)
+            alpha = 1.0 - prog
+            for ring in range(6):
+                ang = ring * (2 * math.pi / 6.0) + prog * 0.6
+                dist = 6.0 + prog * 28.0
+                rx = px_f + math.cos(ang) * dist
+                ry = py_f + math.sin(ang) * dist
+                cr.arc(rx, ry, max(2.0, (1.0 - prog) * 9.0), 0, 2 * math.pi)
+                cr.set_source_rgba(0.90, 0.96, 1.0, alpha * 0.85)
+                cr.fill()
 
         # Sync Compiz macOS Genie targets whenever visible
         if self._hide_progress < 0.25:
@@ -613,11 +780,35 @@ class DockWindow(Gtk.ApplicationWindow):
         if idx != self._hovered_idx:
             self._hovered_idx = idx
             self._schedule_preview(target_it)
+            if (
+                target_it is not None
+                and target_it.name
+                and bool(self.settings.get("show_tooltip", True))
+                and self._drag_item is None
+                and not self._resizing
+            ):
+                rx, ry, rw, rh, _ = self._item_rects[idx]
+                pos = self._position
+                if pos == "left":
+                    self._tooltip.show_at(target_it.name, self._win_pos[0] + rx + rw, self._win_pos[1] + ry + rh // 2, "left")
+                elif pos == "right":
+                    self._tooltip.show_at(target_it.name, self._win_pos[0] + rx, self._win_pos[1] + ry + rh // 2, "right")
+                else:
+                    self._tooltip.show_at(target_it.name, self._win_pos[0] + rx + rw // 2, self._win_pos[1] + ry, "bottom")
+            else:
+                self._tooltip.hide()
 
-        # Smooth macOS drag-to-reorder pinned icons (respects lock_items)
+        # Smooth macOS drag-to-reorder & drag-off poof removal (respects lock_items)
         if self._drag_item is not None and not bool(self.settings.get("lock_items", False)):
             self._drag_cur_x = ev.x
-            if abs(ev.x - self._drag_start_x) > 6:
+            self._drag_cur_y = ev.y
+            can_poof = (
+                bool(self.settings.get("poof_remove", True))
+                and self._drag_item.pinned
+                and self._drag_item.kind != "trash"
+            )
+            self._drag_poof_armed = can_poof and abs(ev.y - self._drag_start_y) >= 72
+            if abs(ev.x - self._drag_start_x) > 6 or self._drag_poof_armed:
                 self._drag_moved = True
                 self._zoom_target = 0.0  # Keep neighbors steady while gliding
             if self._drag_moved and self._drag_item in self.pinned:
@@ -663,7 +854,8 @@ class DockWindow(Gtk.ApplicationWindow):
         if self._preview_timer_id:
             GLib.source_remove(self._preview_timer_id)
             self._preview_timer_id = 0
-        if it is None or len(it.windows) < 2 or self._drag_item is not None or self._resizing:
+        min_wins = 1 if bool(self.settings.get("show_single_preview", False)) else 2
+        if it is None or it.kind == "minimized" or len(it.windows) < min_wins or self._drag_item is not None or self._resizing:
             self._schedule_preview_hide()
             return
         if self._preview_hide_id:
@@ -676,9 +868,11 @@ class DockWindow(Gtk.ApplicationWindow):
             if self._preview_item is None or not self._hovered or self._drag_item is not None:
                 return False
             want_id = self._preview_item.item_id
+            req_wins = 1 if bool(self.settings.get("show_single_preview", False)) else 2
             for rx, ry, rw, _rh, rit in self._item_rects:
-                if rit.item_id == want_id and len(rit.windows) >= 2:
+                if rit.item_id == want_id and len(rit.windows) >= req_wins:
                     self._preview_item = rit
+                    self._tooltip.hide()
                     ax = self._win_pos[0] + rx + rw // 2
                     ay = self._win_pos[1] + ry
                     self._preview.show_for_item(rit, ax, ay)
@@ -707,6 +901,7 @@ class DockWindow(Gtk.ApplicationWindow):
         self._pointer_x = None
         self._hovered_idx = -1
         self._zoom_target = 0.0
+        self._tooltip.hide()
         self._schedule_preview_hide()
         self._evaluate_visibility()
         self._start_anim()
@@ -732,7 +927,10 @@ class DockWindow(Gtk.ApplicationWindow):
             if it.pinned:
                 self._drag_item = it
                 self._drag_start_x = ev.x
+                self._drag_start_y = ev.y
                 self._drag_cur_x = ev.x
+                self._drag_cur_y = ev.y
+                self._drag_poof_armed = False
                 self._drag_grab_off = self._icon_size / 2.0
                 for rx, _ry, rw, _rh, rit in self._item_rects:
                     if rit is it:
@@ -764,8 +962,18 @@ class DockWindow(Gtk.ApplicationWindow):
         if ev.button == 1 and self._drag_item is not None:
             it = self._drag_item
             moved = self._drag_moved
+            poofed = self._drag_poof_armed
             self._drag_item = None
             self._drag_moved = False
+            self._drag_poof_armed = False
+            if poofed and it in self.pinned and it.kind != "trash":
+                self._poofs.append((ev.x, max(24.0, ev.y), time.monotonic()))
+                self.pinned.remove(it)
+                self._save_pinned()
+                self._sync_windows()
+                self._zoom_target = 1.0
+                self._start_anim()
+                return True
             if moved:
                 # Ease dropped icon cleanly into its resting slot
                 for rx, _ry, _rw, _rh, rit in self._item_rects:
@@ -776,7 +984,18 @@ class DockWindow(Gtk.ApplicationWindow):
                 self._zoom_target = 1.0
                 self._start_anim()
             elif it.kind == "folder" and it.folder_path:
-                show_folder_stack_menu(self, it.folder_path, ev)
+                if str(self.settings.get("folder_popup_style", "grid")) == "grid":
+                    ax = self._win_pos[0] + int(ev.x)
+                    ay = self._win_pos[1] + self._pill_rect()[1]
+                    for rx, ry, rw, _rh, rit in self._item_rects:
+                        if rit is it:
+                            ax = self._win_pos[0] + rx + rw // 2
+                            ay = self._win_pos[1] + ry
+                            break
+                    self._tooltip.hide()
+                    self._stack_popup.show_for_folder(it.folder_path, ax, ay)
+                else:
+                    show_folder_stack_menu(self, it.folder_path, ev)
             else:
                 if it.is_running:
                     self.tracker.toggle_windows(it.windows)

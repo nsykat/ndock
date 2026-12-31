@@ -16,6 +16,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "show_unpinned": True,
     "bounce_on_launch": True,
     "lock_items": False,
+    "show_tooltip": True,         # Hover app name pill above icon
+    "show_single_preview": False, # Show preview card even for 1 window
+    "show_badges": True,          # Red urgency / unread (N) badge pill
+    "show_minimized_section": True, # Minimized window thumbnail tiles right of separator
+    "folder_popup_style": "grid", # "grid" | "menu"
+    "poof_remove": True,          # Drag pinned icon off dock to unpin with poof
     "monitor": "primary",         # "primary" | "pointer"
     "language": "auto",           # "auto" | "en" | "bn"
     "items": [],                  # ordered list of pinned item specs

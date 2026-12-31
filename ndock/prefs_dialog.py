@@ -70,6 +70,33 @@ class NDockPrefsDialog(Gtk.Dialog):
         zoom_scale.connect("value-changed", lambda w: (self.settings.set("zoom_percent", int(w.get_value())), self._on_apply()))
         grid.attach(zoom_scale, 1, 3, 1, 1)
 
+        grid.attach(Gtk.Label(label="Dock Position:", xalign=0), 0, 4, 1, 1)
+        pos_cb = Gtk.ComboBoxText()
+        pos_cb.append("bottom", "Bottom (Default)")
+        pos_cb.append("left", "Left Edge")
+        pos_cb.append("right", "Right Edge")
+        pos_cb.set_active_id(str(self.settings.get("position", "bottom")))
+        pos_cb.connect("changed", lambda w: (self.settings.set("position", w.get_active_id() or "bottom"), self._on_apply()))
+        grid.attach(pos_cb, 1, 4, 1, 1)
+
+        grid.attach(Gtk.Label(label="Folder Stack Popup:", xalign=0), 0, 5, 1, 1)
+        fpop_cb = Gtk.ComboBoxText()
+        fpop_cb.append("grid", "Frosted Grid Popup (macOS)")
+        fpop_cb.append("menu", "Classic List Menu")
+        fpop_cb.set_active_id(str(self.settings.get("folder_popup_style", "grid")))
+        fpop_cb.connect("changed", lambda w: self.settings.set("folder_popup_style", w.get_active_id() or "grid"))
+        grid.attach(fpop_cb, 1, 5, 1, 1)
+
+        tip_chk = Gtk.CheckButton(label="Show hover app name tooltip pill")
+        tip_chk.set_active(bool(self.settings.get("show_tooltip", True)))
+        tip_chk.connect("toggled", lambda w: (self.settings.set("show_tooltip", w.get_active()), self._on_apply()))
+        grid.attach(tip_chk, 0, 6, 2, 1)
+
+        bdg_chk = Gtk.CheckButton(label="Show red notification / unread badges")
+        bdg_chk.set_active(bool(self.settings.get("show_badges", True)))
+        bdg_chk.connect("toggled", lambda w: (self.settings.set("show_badges", w.get_active()), self._on_apply()))
+        grid.attach(bdg_chk, 0, 7, 2, 1)
+
         return grid
 
     def _build_behavior(self, on_import_plank: Callable[[], None] | None) -> Gtk.Widget:
@@ -97,19 +124,34 @@ class NDockPrefsDialog(Gtk.Dialog):
         unp_chk.connect("toggled", lambda w: (self.settings.set("show_unpinned", w.get_active()), self._on_apply()))
         grid.attach(unp_chk, 0, 2, 2, 1)
 
+        min_chk = Gtk.CheckButton(label="Show minimized windows section (thumbnail tiles)")
+        min_chk.set_active(bool(self.settings.get("show_minimized_section", True)))
+        min_chk.connect("toggled", lambda w: (self.settings.set("show_minimized_section", w.get_active()), self._on_apply()))
+        grid.attach(min_chk, 0, 3, 2, 1)
+
+        sp_chk = Gtk.CheckButton(label="Show hover preview card for single open windows")
+        sp_chk.set_active(bool(self.settings.get("show_single_preview", False)))
+        sp_chk.connect("toggled", lambda w: self.settings.set("show_single_preview", w.get_active()))
+        grid.attach(sp_chk, 0, 4, 2, 1)
+
+        poof_chk = Gtk.CheckButton(label="Drag pinned icon off dock to remove (poof animation)")
+        poof_chk.set_active(bool(self.settings.get("poof_remove", True)))
+        poof_chk.connect("toggled", lambda w: self.settings.set("poof_remove", w.get_active()))
+        grid.attach(poof_chk, 0, 5, 2, 1)
+
         bnc_chk = Gtk.CheckButton(label="Bounce icon when launching app")
         bnc_chk.set_active(bool(self.settings.get("bounce_on_launch", True)))
         bnc_chk.connect("toggled", lambda w: self.settings.set("bounce_on_launch", w.get_active()))
-        grid.attach(bnc_chk, 0, 3, 2, 1)
+        grid.attach(bnc_chk, 0, 6, 2, 1)
 
         lock_chk = Gtk.CheckButton(label="Lock dock items (prevent drag reorder / removal)")
         lock_chk.set_active(bool(self.settings.get("lock_items", False)))
         lock_chk.connect("toggled", lambda w: self.settings.set("lock_items", w.get_active()))
-        grid.attach(lock_chk, 0, 4, 2, 1)
+        grid.attach(lock_chk, 0, 7, 2, 1)
 
         if on_import_plank is not None:
             imp_btn = Gtk.Button(label="Import Launchers from Plank")
             imp_btn.connect("clicked", lambda *_: on_import_plank())
-            grid.attach(imp_btn, 0, 5, 2, 1)
+            grid.attach(imp_btn, 0, 8, 2, 1)
 
         return grid
