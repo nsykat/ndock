@@ -675,11 +675,13 @@ class DockWindow(Gtk.ApplicationWindow):
             self._preview_timer_id = 0
             if self._preview_item is None or not self._hovered or self._drag_item is not None:
                 return False
+            want_id = self._preview_item.item_id
             for rx, ry, rw, _rh, rit in self._item_rects:
-                if rit is self._preview_item:
+                if rit.item_id == want_id and len(rit.windows) >= 2:
+                    self._preview_item = rit
                     ax = self._win_pos[0] + rx + rw // 2
                     ay = self._win_pos[1] + ry
-                    self._preview.show_for_item(self._preview_item, ax, ay)
+                    self._preview.show_for_item(rit, ax, ay)
                     break
             return False
 

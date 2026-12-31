@@ -1,6 +1,6 @@
 [project]
 name = "ndock"
-version = "0.6.6"
+version = "1.0.0"
 description = "Lightweight macOS-style dark frosted-glass dock for NOS and Linux desktops"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
