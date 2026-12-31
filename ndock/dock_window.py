@@ -66,6 +66,10 @@ class DockWindow(Gtk.ApplicationWindow):
         self._drag_cur_x: float = 0.0
         self._drag_moved: bool = False
         self._slot_offsets: Dict[str, float] = {}  # visual X ease offset per item_id
+        # Live macOS drag-resize state (drag top edge of dock pill or separator)
+        self._resizing: bool = False
+        self._resize_start_y: float = 0.0
+        self._resize_start_size: int = 48
 
         self.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.set_decorated(False)
@@ -489,10 +493,47 @@ class DockWindow(Gtk.ApplicationWindow):
         self._start_anim()
         return False
 
+    def _is_resize_zone(self, x: float, y: float) -> bool:
+        px, py, pw, ph = self._pill_rect()
+        slide = self._hide_progress * (ph + 6)
+        top_y = py + slide
+        if px <= x <= px + pw and abs(y - top_y) <= 7:
+            return True
+        return False
+
+    def _set_cursor(self, name: Optional[str]) -> None:
+        gdk_win = self.get_window()
+        if gdk_win is None:
+            return
+        if name is None:
+            gdk_win.set_cursor(None)
+        else:
+            try:
+                cur = Gdk.Cursor.new_from_name(self.get_display(), name)
+                gdk_win.set_cursor(cur)
+            except Exception:
+                pass
+
     def _on_motion(self, _w: Gtk.Widget, ev: Gdk.EventMotion) -> bool:
         self._hovered = True
         self._pointer_x = ev.x
         self._zoom_target = 1.0
+
+        # Live macOS dock resize when dragging top edge of pill
+        if self._resizing:
+            dy = self._resize_start_y - ev.y_root
+            new_sz = max(32, min(96, int(round(self._resize_start_size + dy * 0.7))))
+            if new_sz != self._icon_size:
+                self.settings.set("icon_size", new_sz, autosave=False)
+                self._reposition()
+            self._area.queue_draw()
+            return True
+
+        if self._is_resize_zone(ev.x, ev.y) and self._drag_item is None:
+            self._set_cursor("ns-resize")
+        else:
+            self._set_cursor(None)
+
         idx, target_it = self._hit_test(ev.x, ev.y)
         self._hovered_idx = idx
 
@@ -549,6 +590,13 @@ class DockWindow(Gtk.ApplicationWindow):
         return True
 
     def _on_press(self, _w: Gtk.Widget, ev: Gdk.EventButton) -> bool:
+        if ev.button == 1 and self._is_resize_zone(ev.x, ev.y):
+            self._resizing = True
+            self._resize_start_y = ev.y_root
+            self._resize_start_size = self._icon_size
+            self._zoom_target = 0.0
+            self._set_cursor("ns-resize")
+            return True
         _, it = self._hit_test(ev.x, ev.y)
         if ev.button == 1 and it is not None:
             if it.pinned:
@@ -576,6 +624,13 @@ class DockWindow(Gtk.ApplicationWindow):
         return False
 
     def _on_release(self, _w: Gtk.Widget, ev: Gdk.EventButton) -> bool:
+        if ev.button == 1 and self._resizing:
+            self._resizing = False
+            self._set_cursor(None)
+            self.settings.save()
+            self._zoom_target = 1.0
+            self._start_anim()
+            return True
         if ev.button == 1 and self._drag_item is not None:
             it = self._drag_item
             moved = self._drag_moved
@@ -671,6 +726,7 @@ class DockWindow(Gtk.ApplicationWindow):
             on_unpin_item=lambda x: (self.pinned.remove(x), self._save_pinned(), self._sync_windows()),
             on_set_visibility=self._set_visibility,
             on_toggle_mag=lambda val: (self.settings.set("magnification", val), self._area.queue_draw()),
+            on_set_size=lambda sz: (self.settings.set("icon_size", sz), self._reposition()),
             on_refresh=self._sync_windows,
             on_quit=lambda: self.get_application().quit(),
         )

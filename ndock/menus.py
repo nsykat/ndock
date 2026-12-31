@@ -21,8 +21,9 @@ def build_dock_menu(
     on_unpin_item: Callable[[DockItem], None],
     on_set_visibility: Callable[[str], None],
     on_toggle_mag: Callable[[bool], None],
-    on_refresh: Callable[[], None],
-    on_quit: Callable[[], None],
+    on_set_size: Callable[[int], None] | None = None,
+    on_refresh: Callable[[], None] = lambda: None,
+    on_quit: Callable[[], None] = lambda: None,
 ) -> Gtk.Menu:
     menu = Gtk.Menu()
 
@@ -93,6 +94,18 @@ def build_dock_menu(
     mag_mi.set_active(bool(settings.get("magnification", True)))
     mag_mi.connect("toggled", lambda w: on_toggle_mag(w.get_active()))
     menu.append(mag_mi)
+
+    if on_set_size is not None:
+        sz_sub = Gtk.Menu()
+        cur_sz = int(settings.get("icon_size", 48))
+        for label, px in (("Small  (36 px)", 36), ("Medium  (48 px)", 48), ("Large  (64 px)", 64), ("XL  (80 px)", 80)):
+            cmi = Gtk.CheckMenuItem(label=label)
+            cmi.set_active(abs(cur_sz - px) <= 4)
+            cmi.connect("activate", lambda _w, s=px: on_set_size(s))
+            sz_sub.append(cmi)
+        sz_root = Gtk.MenuItem(label="Icon Size")
+        sz_root.set_submenu(sz_sub)
+        menu.append(sz_root)
 
     lock_mi = Gtk.CheckMenuItem(label="Lock Dock Items")
     lock_mi.set_active(bool(settings.get("lock_items", False)))
