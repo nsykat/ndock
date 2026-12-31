@@ -23,6 +23,7 @@ from ndock.items import DockItem, import_plank_items, load_default_items, parse_
 from ndock.matcher import match_window_to_item
 from ndock.menus import build_dock_menu, popup_menu_at
 from ndock.prefs_dialog import NDockPrefsDialog
+from ndock.preview_popup import WindowPreviewPopup
 from ndock.settings import Settings
 from ndock.tracker import WindowTracker
 from ndock.visibility import compute_should_hide, parabolic_scale
@@ -89,6 +90,15 @@ class DockWindow(Gtk.ApplicationWindow):
         screen.connect("size-changed", lambda *_: self._schedule_resize_reposition())
         screen.connect("monitors-changed", lambda *_: self._schedule_resize_reposition())
         self._resize_timer_id: int = 0
+        self._preview_timer_id: int = 0
+        self._preview_hide_id: int = 0
+        self._preview_hovered: bool = False
+        self._preview_item: Optional[DockItem] = None
+        self._preview = WindowPreviewPopup(
+            on_activate=lambda w: self.tracker.toggle_windows([w]),
+            on_close=lambda w: self.tracker.close_windows([w]),
+            on_hover_change=self._on_preview_hover,
+        )
 
         self._area = Gtk.DrawingArea()
         self._area.add_events(
@@ -573,7 +583,9 @@ class DockWindow(Gtk.ApplicationWindow):
             self._set_cursor(None)
 
         idx, target_it = self._hit_test(ev.x, ev.y)
-        self._hovered_idx = idx
+        if idx != self._hovered_idx:
+            self._hovered_idx = idx
+            self._schedule_preview(target_it)
 
         # Smooth macOS drag-to-reorder pinned icons (respects lock_items)
         if self._drag_item is not None and not bool(self.settings.get("lock_items", False)):
@@ -611,18 +623,69 @@ class DockWindow(Gtk.ApplicationWindow):
         self._area.queue_draw()
         return False
 
+    def _on_preview_hover(self, inside: bool) -> None:
+        self._preview_hovered = inside
+        if inside:
+            if self._preview_hide_id:
+                GLib.source_remove(self._preview_hide_id)
+                self._preview_hide_id = 0
+        else:
+            self._schedule_preview_hide()
+
+    def _schedule_preview(self, it: Optional[DockItem]) -> None:
+        if self._preview_timer_id:
+            GLib.source_remove(self._preview_timer_id)
+            self._preview_timer_id = 0
+        if it is None or len(it.windows) < 2 or self._drag_item is not None or self._resizing:
+            self._schedule_preview_hide()
+            return
+        if self._preview_hide_id:
+            GLib.source_remove(self._preview_hide_id)
+            self._preview_hide_id = 0
+        self._preview_item = it
+
+        def _show() -> bool:
+            self._preview_timer_id = 0
+            if self._preview_item is None or not self._hovered or self._drag_item is not None:
+                return False
+            for rx, ry, rw, _rh, rit in self._item_rects:
+                if rit is self._preview_item:
+                    ax = self._win_pos[0] + rx + rw // 2
+                    ay = self._win_pos[1] + ry
+                    self._preview.show_for_item(self._preview_item, ax, ay)
+                    break
+            return False
+
+        self._preview_timer_id = GLib.timeout_add(260, _show)
+
+    def _schedule_preview_hide(self) -> None:
+        if self._preview_hide_id:
+            return
+
+        def _hide() -> bool:
+            self._preview_hide_id = 0
+            if not self._preview_hovered and (
+                self._preview_item is None or self._hovered_idx == -1
+            ):
+                self._preview.hide()
+                self._preview_item = None
+            return False
+
+        self._preview_hide_id = GLib.timeout_add(220, _hide)
+
     def _on_leave(self, *_args) -> bool:
         self._hovered = False
         self._pointer_x = None
         self._hovered_idx = -1
         self._zoom_target = 0.0
+        self._schedule_preview_hide()
         self._evaluate_visibility()
         self._start_anim()
         return False
 
     def _on_query_tooltip(self, _w, x: int, y: int, _kb: bool, tooltip: Gtk.Tooltip) -> bool:
         _, it = self._hit_test(x, y)
-        if it is None or not it.name:
+        if it is None or not it.name or len(it.windows) > 1:
             return False
         tooltip.set_text(it.name)
         return True
