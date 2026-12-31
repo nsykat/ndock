@@ -795,23 +795,29 @@ class DockWindow(Gtk.ApplicationWindow):
             Gtk.drag_finish(ctx, False, False, etime)
             return
         _, target = self._hit_test(x, y)
-        if target is not None and (target.kind == "trash" or target.kind == "app"):
-            # Drop files onto Trash or an app icon
+        if target is not None and target.kind == "trash":
+            # Only trash regular user files/folders, never crash on missing paths
             target.launch_with_files(paths)
             Gtk.drag_finish(ctx, True, False, etime)
             return
-        # Drop .desktop files or folders onto empty dock space to pin them
+        if target is not None and target.kind == "app" and not any(p.endswith(".desktop") for p in paths):
+            target.launch_with_files(paths)
+            Gtk.drag_finish(ctx, True, False, etime)
+            return
+        # Pin .desktop files or folders onto the dock
         changed = False
+        insert_pos = max(0, len(self.pinned) - 1) if self.pinned and self.pinned[-1].kind == "trash" else len(self.pinned)
         for p in paths:
             if p.endswith(".desktop") and os.path.isfile(p):
                 it = parse_desktop_file(p, pinned=True)
                 if it is not None and all(x.item_id != it.item_id for x in self.pinned):
-                    self.pinned.append(it)
+                    self.pinned.insert(insert_pos, it)
+                    insert_pos += 1
                     changed = True
             elif os.path.isdir(p):
                 item_id = f"folder:{p}"
                 if all(x.item_id != item_id for x in self.pinned):
-                    self.pinned.append(DockItem(
+                    self.pinned.insert(insert_pos, DockItem(
                         item_id=item_id,
                         kind="folder",
                         name=os.path.basename(p.rstrip("/")) or p,
@@ -819,11 +825,39 @@ class DockWindow(Gtk.ApplicationWindow):
                         folder_path=p,
                         pinned=True,
                     ))
+                    insert_pos += 1
                     changed = True
         if changed:
             self._save_pinned()
             self._sync_windows()
         Gtk.drag_finish(ctx, changed, False, etime)
+
+    def _add_folder_dialog(self) -> None:
+        dlg = Gtk.FileChooserDialog(
+            title="Add Folder to NDock",
+            parent=self,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Add to Dock", Gtk.ResponseType.OK)
+        dlg.set_current_folder(os.path.expanduser("~"))
+        resp = dlg.run()
+        chosen = dlg.get_filename()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK and chosen and os.path.isdir(chosen):
+            item_id = f"folder:{chosen}"
+            if all(x.item_id != item_id for x in self.pinned):
+                insert_pos = max(0, len(self.pinned) - 1) if self.pinned and self.pinned[-1].kind == "trash" else len(self.pinned)
+                self.pinned.insert(insert_pos, DockItem(
+                    item_id=item_id,
+                    kind="folder",
+                    name=os.path.basename(chosen.rstrip("/")) or chosen,
+                    icon="folder",
+                    folder_path=chosen,
+                    pinned=True,
+                ))
+                self._save_pinned()
+                self._sync_windows()
 
     def _save_pinned(self) -> None:
         specs: List[dict] = []
@@ -869,6 +903,7 @@ class DockWindow(Gtk.ApplicationWindow):
             on_set_visibility=self._set_visibility,
             on_toggle_mag=lambda val: (self.settings.set("magnification", val), self._area.queue_draw()),
             on_set_size=lambda sz: (self.settings.set("icon_size", sz), self._reposition()),
+            on_add_folder=self._add_folder_dialog,
             on_open_prefs=self.open_prefs,
             on_refresh=self._sync_windows,
             on_quit=lambda: self.get_application().quit(),

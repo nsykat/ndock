@@ -24,6 +24,7 @@ def build_dock_menu(
     on_set_visibility: Callable[[str], None],
     on_toggle_mag: Callable[[bool], None],
     on_set_size: Callable[[int], None] | None = None,
+    on_add_folder: Callable[[], None] | None = None,
     on_open_prefs: Callable[[], None] | None = None,
     on_refresh: Callable[[], None] = lambda: None,
     on_quit: Callable[[], None] = lambda: None,
@@ -122,6 +123,8 @@ def build_dock_menu(
     menu.append(lock_mi)
 
     menu.append(Gtk.SeparatorMenuItem())
+    if on_add_folder is not None:
+        _add("Add Folder to Dock…", on_add_folder)
     if on_open_prefs is not None:
         _add("NDock Settings…", on_open_prefs)
     _add("Refresh Dock", on_refresh)
