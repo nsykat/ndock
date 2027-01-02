@@ -423,11 +423,36 @@ class DockWindow(Gtk.ApplicationWindow):
             try:
                 gx, gy, gw, gh = active.get_geometry()
                 act_rect = (gx, gy, gw, gh)
-                act_max = active.is_maximized()
+                act_max = active.is_maximized() or active.is_fullscreen()
                 act_min = active.is_minimized()
             except Exception:
                 act_rect = None
-        return compute_should_hide(mode, self._hovered, dock_rect, act_rect, act_max, act_min)
+        if compute_should_hide(mode, self._hovered, dock_rect, act_rect, act_max, act_min):
+            return True
+        if mode == "smart" and not self._hovered and active is not None:
+            # Handle Wine / app child dialogs or popups while a main window of the
+            # same app (or a maximized/fullscreen window) overlaps the dock.
+            try:
+                act_ws = self.tracker._screen.get_active_workspace() if self.tracker._screen else None
+                act_pid = active.get_pid()
+                for win in self.tracker.get_normal_windows():
+                    if win.is_minimized():
+                        continue
+                    if act_ws is not None and win.get_workspace() not in (None, act_ws):
+                        continue
+                    if (win.get_class_instance_name() or "").lower() == "nfile-desktop":
+                        continue
+                    is_max_or_fs = win.is_maximized() or win.is_fullscreen()
+                    same_app = bool(act_pid and win.get_pid() == act_pid)
+                    if is_max_or_fs or same_app:
+                        gx, gy, gw, gh = win.get_geometry()
+                        if is_max_or_fs or compute_should_hide(
+                            mode, False, dock_rect, (gx, gy, gw, gh), False, False
+                        ):
+                            return True
+            except Exception:
+                pass
+        return False
 
     def _evaluate_visibility(self) -> None:
         should_hide = self._should_hide_now()
