@@ -2,4 +2,4 @@
 
 __app_id__ = "org.nos.NDock"
 __app_name__ = "NDock"
-__version__ = "1.1.1"
+__version__ = "1.1.2"

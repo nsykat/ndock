@@ -25,6 +25,7 @@ class WindowTracker:
         self._on_change = on_change
         self._screen: Optional[Wnck.Screen] = Wnck.Screen.get_default()
         self._conn_ids: List[int] = []
+        self._info_cache: dict[int, tuple[str, str, str]] = {}
         if self._screen is not None:
             self._screen.force_update()
             for sig in ("window-opened", "window-closed", "active-window-changed"):
@@ -41,7 +42,16 @@ class WindowTracker:
 
     def _handle_event(self, _screen: Wnck.Screen, *args) -> None:
         if args and isinstance(args[0], Wnck.Window):
-            self._watch_window(args[0])
+            w = args[0]
+            try:
+                xid = int(w.get_xid())
+            except Exception:
+                xid = 0
+            if self._screen is not None and w not in self._screen.get_windows():
+                if xid:
+                    self._info_cache.pop(xid, None)
+            else:
+                self._watch_window(w)
         self._on_change()
 
     def get_windows(self) -> List[Wnck.Window]:
@@ -72,21 +82,36 @@ class WindowTracker:
             return None
         return win
 
-    @staticmethod
-    def window_info(win: Wnck.Window) -> tuple[str, str, str]:
+    def window_info(self, win: Wnck.Window) -> tuple[str, str, str]:
+        xid = 0
         try:
-            res_name = win.get_class_instance_name() or ""
+            xid = int(win.get_xid())
         except Exception:
-            res_name = ""
+            return "", "", ""
+        if self._screen is None or win not in self._screen.get_windows():
+            return self._info_cache.pop(xid, ("", "", ""))
+        cached = self._info_cache.get(xid)
         try:
-            res_class = win.get_class_group_name() or ""
+            res_name = win.get_class_instance_name() or (cached[0] if cached else "")
         except Exception:
-            res_class = ""
+            res_name = cached[0] if cached else ""
+        # Use cached class group name once read to avoid libwnck-3.x
+        # WnckClassGroup invalid-pointer SIGSEGV on window close/teardown.
+        res_class = cached[1] if cached else ""
+        if not res_class:
+            try:
+                cg = win.get_class_group()
+                if cg is not None:
+                    res_class = cg.get_name() or ""
+            except Exception:
+                res_class = ""
         try:
-            title = win.get_name() or ""
+            title = win.get_name() or (cached[2] if cached else "")
         except Exception:
-            title = ""
-        return res_name, res_class, title
+            title = cached[2] if cached else ""
+        info = (res_name, res_class, title)
+        self._info_cache[xid] = info
+        return info
 
     def toggle_windows(self, windows: List[Wnck.Window]) -> None:
         if not windows:
